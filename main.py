@@ -3,152 +3,183 @@ import os
 import warnings
 warnings.filterwarnings('ignore')
 
-from config import BASE_DIR, create_directories
+from config import (
+    BASE_DIR, APP_CONFIG, CAMERA_CONFIG, LLM_API_CONFIG,
+    create_directories
+)
 
 create_directories()
 
-from face_detector import FaceDetector, ImagePreprocessor
-from emotion_model import EmotionModel
-from camera_processor import CameraCapture, EmotionProcessor
-from database_manager import UserManager, EmotionDataManager
-from visualizer import EmotionVisualizer, ReportGenerator
-from recommendation_engine import (
-    HuggingFaceClient, MusicRecommender, QuoteGenerator, RecommendationEngine
-)
-from model_optimizer import LowLightEnhancer, ProfileFaceHandler, RobustFaceDetector, ModelEvaluator
-
 
 def initialize_components():
-    print("正在初始化系统组件...")
+    print("="*60)
+    print(f"  {APP_CONFIG['name']} - {APP_CONFIG['description']}")
+    print(f"  版本: {APP_CONFIG['version']}")
+    print("="*60)
+    print("\n正在初始化系统组件...\n")
     
-    print("  - 初始化图像预处理器...")
-    image_preprocessor = ImagePreprocessor()
+    components = {}
     
-    print("  - 初始化人脸检测器...")
-    face_detector = FaceDetector()
+    print("  [1/8] 初始化用户管理器...")
+    try:
+        from mood_diary import MoodDiaryManager, CheckinManager, EmotionSnapshotManager
+        components['diary_manager'] = MoodDiaryManager()
+        components['checkin_manager'] = CheckinManager()
+        components['snapshot_manager'] = EmotionSnapshotManager()
+        print("      ✓ 用户数据管理器初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['diary_manager'] = None
+        components['checkin_manager'] = None
+        components['snapshot_manager'] = None
     
-    print("  - 初始化低光照增强器...")
-    low_light_enhancer = LowLightEnhancer()
+    print("\n  [2/8] 初始化轻量级表情识别器...")
+    try:
+        from emotion_detector import SimpleEmotionDetector, EmotionTracker
+        components['emotion_detector'] = SimpleEmotionDetector(use_tf_model=True)
+        
+        if components['emotion_detector'].tf_model_loaded:
+            print("      ✓ TensorFlow模型已加载")
+        else:
+            print("      ✓ 使用简化版表情识别（基于规则）")
+        
+        components['emotion_tracker'] = EmotionTracker()
+        print("      ✓ 情绪追踪器初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['emotion_detector'] = None
+        components['emotion_tracker'] = None
     
-    print("  - 初始化侧脸处理器...")
-    profile_handler = ProfileFaceHandler()
+    print("\n  [3/8] 初始化摄像头捕获器...")
+    try:
+        from camera_processor import CameraCapture
+        components['camera_capture'] = CameraCapture()
+        
+        if components['camera_capture'].is_camera_available():
+            print("      ✓ 摄像头可用")
+        else:
+            print("      ⚠ 未检测到摄像头，但其他功能仍可使用")
+        
+        print("      ✓ 摄像头捕获器初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['camera_capture'] = None
     
-    print("  - 初始化鲁棒人脸检测器...")
-    robust_face_detector = RobustFaceDetector(
-        face_detector=face_detector,
-        low_light_enhancer=low_light_enhancer,
-        profile_handler=profile_handler
-    )
+    print("\n  [4/8] 初始化多模态融合模块...")
+    try:
+        from multimodal_fusion import MultimodalFusion
+        components['multimodal'] = MultimodalFusion()
+        print("      ✓ 多模态融合模块初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['multimodal'] = None
     
-    print("  - 初始化情绪识别模型...")
-    emotion_model = EmotionModel()
+    print("\n  [5/8] 初始化大模型API客户端...")
+    try:
+        from llm_client import LLMClient, MoodCompanion
+        
+        components['llm_client'] = LLMClient()
+        
+        if components['llm_client'].is_available():
+            provider = components['llm_client'].provider
+            print(f"      ✓ {LLM_API_CONFIG['providers'][provider]['name']} API已配置")
+        else:
+            print("      ⚠ 未配置API Key，将使用离线模式（暖心语录）")
+        
+        components['mood_companion'] = MoodCompanion(components['llm_client'])
+        print("      ✓ 心情陪伴助手初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['llm_client'] = None
+        components['mood_companion'] = None
     
-    model_loaded = False
-    model_path = emotion_model.config['model_path']
-    if os.path.exists(model_path):
-        try:
-            emotion_model.load_model()
-            model_loaded = True
-            print(f"    ✓ 已加载预训练模型: {model_path}")
-        except Exception as e:
-            print(f"    ⚠ 加载模型失败: {e}")
+    print("\n  [6/8] 检查依赖库...")
+    missing_libs = []
     
-    if not model_loaded:
-        print("    ⚠ 未找到预训练模型，将使用未训练的模型")
-        print("    提示: 可以使用 train_model() 函数训练模型")
+    try:
+        import cv2
+        print(f"      ✓ OpenCV: {cv2.__version__}")
+    except ImportError:
+        print("      ✗ OpenCV 未安装")
+        missing_libs.append('opencv-python')
     
-    print("  - 初始化摄像头捕获器...")
-    camera_capture = CameraCapture()
+    try:
+        import PyQt5
+        print("      ✓ PyQt5 已安装")
+    except ImportError:
+        print("      ✗ PyQt5 未安装")
+        missing_libs.append('PyQt5')
     
-    print("  - 初始化情绪处理器...")
-    emotion_processor = EmotionProcessor(
-        face_detector=face_detector,
-        emotion_model=emotion_model,
-        image_preprocessor=image_preprocessor
-    )
+    try:
+        import numpy
+        print(f"      ✓ NumPy: {numpy.__version__}")
+    except ImportError:
+        print("      ✗ NumPy 未安装")
+        missing_libs.append('numpy')
     
-    print("  - 初始化用户管理器...")
-    user_manager = UserManager()
+    try:
+        import tensorflow
+        print(f"      ✓ TensorFlow: {tensorflow.__version__}")
+    except ImportError:
+        print("      ⚠ TensorFlow 未安装（可选，用于高精度表情识别）")
     
-    print("  - 初始化情绪数据管理器...")
-    emotion_data_manager = EmotionDataManager()
+    try:
+        import requests
+        print(f"      ✓ Requests: {requests.__version__}")
+    except ImportError:
+        print("      ✗ Requests 未安装（用于大模型API）")
+        missing_libs.append('requests')
     
-    print("  - 初始化可视化器...")
-    visualizer = EmotionVisualizer()
+    if missing_libs:
+        print(f"\n      ⚠ 缺失依赖: {', '.join(missing_libs)}")
+        print(f"      请运行: pip install {' '.join(missing_libs)}")
     
-    print("  - 初始化报告生成器...")
-    report_generator = ReportGenerator(visualizer=visualizer)
+    print("\n  [7/8] 加载可视化模块...")
+    try:
+        from visualizer import EmotionVisualizer, ReportGenerator
+        components['visualizer'] = EmotionVisualizer()
+        components['report_generator'] = ReportGenerator()
+        print("      ✓ 可视化模块初始化完成")
+    except Exception as e:
+        print(f"      ⚠ 初始化失败: {e}")
+        components['visualizer'] = None
+        components['report_generator'] = None
     
-    print("  - 初始化Hugging Face客户端...")
-    hf_client = HuggingFaceClient()
-    if hf_client.api_key:
-        print("    ✓ Hugging Face API Key 已配置")
-    else:
-        print("    ⚠ 未配置Hugging Face API Key，将使用备用功能")
+    print("\n  [8/8] 准备GUI界面...")
+    try:
+        from companion_gui import run_application
+        components['gui_runner'] = run_application
+        print("      ✓ GUI界面准备就绪")
+    except Exception as e:
+        print(f"      ⚠ GUI初始化失败: {e}")
+        components['gui_runner'] = None
     
-    print("  - 初始化音乐推荐器...")
-    music_recommender = MusicRecommender()
+    print("\n" + "="*60)
+    print("  系统初始化完成！")
+    print("="*60)
     
-    print("  - 初始化语录生成器...")
-    quote_generator = QuoteGenerator()
-    
-    print("  - 初始化推荐引擎...")
-    recommendation_engine = RecommendationEngine(
-        huggingface_client=hf_client,
-        music_recommender=music_recommender,
-        quote_generator=quote_generator
-    )
-    
-    print("  - 初始化模型评估器...")
-    model_evaluator = ModelEvaluator(
-        emotion_model=emotion_model,
-        face_detector=face_detector
-    )
-    
-    print("\n所有组件初始化完成！\n")
-    
-    return {
-        'image_preprocessor': image_preprocessor,
-        'face_detector': face_detector,
-        'low_light_enhancer': low_light_enhancer,
-        'profile_handler': profile_handler,
-        'robust_face_detector': robust_face_detector,
-        'emotion_model': emotion_model,
-        'camera_capture': camera_capture,
-        'emotion_processor': emotion_processor,
-        'user_manager': user_manager,
-        'emotion_data_manager': emotion_data_manager,
-        'visualizer': visualizer,
-        'report_generator': report_generator,
-        'hf_client': hf_client,
-        'music_recommender': music_recommender,
-        'quote_generator': quote_generator,
-        'recommendation_engine': recommendation_engine,
-        'model_evaluator': model_evaluator
-    }
+    return components
 
 
-def run_gui_application(components):
-    print("启动图形界面模式...\n")
+def run_gui_mode(components):
+    print("\n启动图形界面模式...\n")
     
-    from PyQt5.QtWidgets import QApplication, QMessageBox
-    from gui_interface import LoginDialog, MainWindow, run_application
+    if not components.get('gui_runner'):
+        print("错误: GUI模块不可用")
+        return
     
-    app = run_application()
+    app = components['gui_runner']()
     
-    login_dialog = LoginDialog(components['user_manager'])
+    from companion_gui import LoginDialog, MainWindow
+    
+    login_dialog = LoginDialog(components['checkin_manager'])
     
     if login_dialog.exec_() == LoginDialog.Accepted:
         current_user = login_dialog.current_user
         
         main_window = MainWindow(
             user=current_user,
-            user_manager=components['user_manager'],
-            emotion_data_manager=components['emotion_data_manager'],
-            camera_capture=components['camera_capture'],
-            emotion_processor=components['emotion_processor'],
-            visualizer=components['visualizer'],
-            recommendation_engine=components['recommendation_engine']
+            components=components
         )
         
         main_window.show()
@@ -160,295 +191,218 @@ def run_gui_application(components):
 
 
 def run_cli_demo(components):
+    print("\n" + "="*60)
+    print("  命令行演示模式")
     print("="*60)
-    print("实时微表情情绪反馈系统 - 命令行演示模式")
-    print("="*60)
-    print("\n可用功能:")
-    print("  1. 用户管理演示")
-    print("  2. 情绪检测演示（无摄像头）")
-    print("  3. 可视化演示")
-    print("  4. 推荐系统演示")
+    
+    print("\n可用功能演示:")
+    print("  1. 情绪识别演示")
+    print("  2. 心情打卡演示")
+    print("  3. 多模态融合演示")
+    print("  4. 暖心语录获取")
     print("  5. 启动图形界面")
-    print("  6. 训练模型")
     print("  0. 退出")
     
     while True:
-        choice = input("\n请选择功能 (0-6): ")
+        choice = input("\n请选择功能 (0-5): ")
         
         if choice == '0':
-            print("感谢使用，再见！")
+            print("感谢使用，再见！💕")
             break
         
         elif choice == '1':
-            _demo_user_management(components)
-        
-        elif choice == '2':
             _demo_emotion_detection(components)
         
+        elif choice == '2':
+            _demo_checkin(components)
+        
         elif choice == '3':
-            _demo_visualization(components)
+            _demo_multimodal(components)
         
         elif choice == '4':
-            _demo_recommendation(components)
+            _demo_quotes(components)
         
         elif choice == '5':
-            run_gui_application(components)
-        
-        elif choice == '6':
-            _demo_training(components)
+            run_gui_mode(components)
         
         else:
             print("无效选择，请重试")
 
 
-def _demo_user_management(components):
-    print("\n--- 用户管理演示 ---\n")
-    
-    user_manager = components['user_manager']
-    
-    print("当前用户列表:")
-    users = user_manager.list_users()
-    if users:
-        for u in users:
-            print(f"  - ID: {u['id']}, 用户名: {u['username']}, 显示名: {u['display_name']}")
-    else:
-        print("  暂无用户")
-    
-    action = input("\n是否要创建测试用户? (y/n): ")
-    if action.lower() == 'y':
-        username = input("请输入用户名: ")
-        password = input("请输入密码: ")
-        display_name = input("请输入显示名称（可选）: ")
-        
-        user = user_manager.create_user(
-            username=username,
-            password=password,
-            display_name=display_name if display_name else username
-        )
-        
-        if user:
-            print(f"\n✓ 用户创建成功: {user}")
-        else:
-            print("\n✗ 用户创建失败，用户名可能已存在")
-
-
 def _demo_emotion_detection(components):
-    print("\n--- 情绪检测演示 ---\n")
+    print("\n--- 情绪识别演示 ---\n")
     
-    import numpy as np
-    
-    emotion_model = components['emotion_model']
-    
-    print("由于没有实时摄像头，将使用模拟数据演示情绪检测功能。")
-    print("\n可用情绪类型:")
-    for emotion, cn in emotion_model.emotion_cn.items():
-        print(f"  - {emotion}: {cn}")
-    
-    print("\n模拟预测...")
-    
-    test_emotions = ['happy', 'sad', 'angry', 'surprise', 'neutral']
-    
-    for emotion in test_emotions:
-        mock_predictions = {e: 10.0 for e in emotion_model.emotions}
-        mock_predictions[emotion] = 70.0
-        
-        mock_result = {
-            'emotion': emotion,
-            'emotion_cn': emotion_model.emotion_cn[emotion],
-            'confidence': 75.5,
-            'predictions': mock_predictions
-        }
-        
-        print(f"\n检测到情绪: {mock_result['emotion_cn']}")
-        print(f"置信度: {mock_result['confidence']:.1f}%")
-        print(f"详细预测: {mock_result['predictions']}")
-    
-    print("\n提示: 在图形界面模式下，可以使用真实摄像头进行实时检测")
-
-
-def _demo_visualization(components):
-    print("\n--- 可视化演示 ---\n")
-    
-    visualizer = components['visualizer']
-    report_generator = components['report_generator']
-    
-    print("创建模拟情绪历史数据...")
+    if not components.get('emotion_detector'):
+        print("情绪识别模块不可用")
+        return
     
     import random
-    from datetime import datetime, timedelta
+    from config import EMOTION_CONFIG
     
-    emotion_history = []
-    emotions = ['happy', 'sad', 'angry', 'surprise', 'neutral', 'fear', 'disgust']
+    print("模拟情绪识别结果:")
+    print("-" * 40)
     
-    for i in range(50):
+    emotions = EMOTION_CONFIG['emotions']
+    
+    for i in range(5):
         emotion = random.choice(emotions)
-        emotion_history.append({
-            'emotion': emotion,
-            'confidence': random.uniform(60, 95),
-            'predictions': {e: random.uniform(0, 30) for e in emotions}
-        })
-    
-    for e in emotions[:3]:
-        for i in range(10):
-            emotion_history.append({
-                'emotion': e,
-                'confidence': random.uniform(70, 95),
-                'predictions': {e2: random.uniform(0, 30) for e2 in emotions}
-            })
-    
-    print(f"创建了 {len(emotion_history)} 条模拟情绪记录")
-    
-    print("\n生成情绪热力图...")
-    heatmap_path = BASE_DIR / 'output' / 'heatmaps' / 'demo_heatmap.png'
-    result = visualizer.create_emotion_heatmap(emotion_history, save_path=str(heatmap_path))
-    if result:
-        print(f"✓ 热力图已保存: {heatmap_path}")
-    
-    mock_stats = {
-        'statistics': {
-            'happy': {'count': 25, 'avg_confidence': 82.5, 'percentage': 35.7},
-            'neutral': {'count': 20, 'avg_confidence': 75.0, 'percentage': 28.6},
-            'sad': {'count': 10, 'avg_confidence': 70.0, 'percentage': 14.3},
-            'angry': {'count': 8, 'avg_confidence': 68.0, 'percentage': 11.4},
-            'surprise': {'count': 7, 'avg_confidence': 72.0, 'percentage': 10.0}
-        },
-        'total_records': 70
-    }
-    
-    print("\n生成饼图...")
-    pie_path = BASE_DIR / 'output' / 'reports' / 'demo_pie.png'
-    result = visualizer.create_pie_chart(mock_stats, save_path=str(pie_path))
-    if result:
-        print(f"✓ 饼图已保存: {pie_path}")
-    
-    print("\n生成柱状图...")
-    bar_path = BASE_DIR / 'output' / 'reports' / 'demo_bar.png'
-    result = visualizer.create_bar_chart(mock_stats, save_path=str(bar_path))
-    if result:
-        print(f"✓ 柱状图已保存: {bar_path}")
-    
-    print("\n生成会话报告...")
-    mock_session = {
-        'id': 'demo-session-001',
-        'start_time': datetime.now() - timedelta(hours=1),
-        'end_time': datetime.now(),
-        'total_frames': 70
-    }
-    
-    report_path = BASE_DIR / 'output' / 'reports' / 'demo_report.json'
-    report = report_generator.generate_session_report(
-        mock_session, mock_stats, output_path=str(report_path)
-    )
-    print(f"✓ 报告已保存: {report_path}")
-    
-    print("\n报告摘要:")
-    print(f"  标题: {report['title']}")
-    print(f"  生成时间: {report['generated_at']}")
-    print(f"  总记录数: {report['statistics']['total_records']}")
-    print(f"  主导情绪: {report['dominant_emotion']}")
-    
-    print("\n可视化演示完成！")
-
-
-def _demo_recommendation(components):
-    print("\n--- 推荐系统演示 ---\n")
-    
-    recommendation_engine = components['recommendation_engine']
-    quote_generator = components['quote_generator']
-    music_recommender = components['music_recommender']
-    
-    test_emotions = ['happy', 'sad', 'angry', 'fear', 'neutral']
-    
-    for emotion in test_emotions:
-        emotion_cn = EMOTION_CONFIG['emotion_cn'][emotion]
-        print(f"\n{'='*40}")
-        print(f"情绪: {emotion_cn}")
-        print(f"{'='*40}")
+        confidence = random.uniform(60, 95)
         
-        quote_data = quote_generator.get_quote_with_context(emotion)
-        print(f"\n【语录推荐】")
-        print(f"{quote_data['context']}")
-        print(f"\"{quote_data['quote']}\"")
+        emoji = EMOTION_CONFIG['emotion_emojis'].get(emotion, '😐')
+        cn = EMOTION_CONFIG['emotion_cn'].get(emotion, emotion)
+        desc = EMOTION_CONFIG['emotion_descriptions'].get(emotion, '')
         
-        music_recs = music_recommender.recommend(emotion, count=2)
-        print(f"\n【音乐推荐】")
-        for i, music in enumerate(music_recs, 1):
-            print(f"  {i}. {music['title']} - {music['artist']}")
-            print(f"     风格: {music['genre']}")
+        print(f"\n检测结果 [{i+1}/5]:")
+        print(f"  情绪: {emoji} {cn} ({confidence:.1f}%)")
+        print(f"  {desc}")
         
-        rec_result = recommendation_engine.generate_personalized_recommendation(emotion)
-        print(f"\n【个性化建议】")
-        for tip in rec_result['tips'][:3]:
-            print(f"  • {tip}")
-    
-    print("\n\n--- 文本情感分析演示 ---\n")
-    
-    test_texts = [
-        "今天天气真好，心情特别愉快！",
-        "这个项目太让人头疼了，总是出错。",
-        "明天要考试了，好紧张啊。"
-    ]
-    
-    for text in test_texts:
-        print(f"\n文本: \"{text}\"")
-        
-        result = recommendation_engine.analyze_and_recommend(text_input=text)
-        
-        if result.get('sentiment_analysis'):
-            sa = result['sentiment_analysis']
-            sentiment_cn = {
-                'positive': '积极',
-                'negative': '消极',
-                'neutral': '中性'
-            }.get(sa['sentiment'], sa['sentiment'])
+        if components.get('multimodal'):
+            mock_data = {
+                'emotion': emotion,
+                'confidence': confidence,
+                'predictions': {e: random.uniform(0, 30) for e in emotions}
+            }
+            mock_data['predictions'][emotion] = confidence
             
-            print(f"情感分析结果: {sentiment_cn} (置信度: {sa['confidence']:.1f}%)")
+            components['multimodal'].record_face_emotion(mock_data)
 
 
-def _demo_training(components):
-    print("\n--- 模型训练演示 ---\n")
+def _demo_checkin(components):
+    print("\n--- 心情打卡演示 ---\n")
     
-    emotion_model = components['emotion_model']
+    from config import EMOTION_CONFIG
     
-    print("模型摘要:")
-    print(emotion_model.get_model_summary())
+    print("请选择今天的心情:")
+    print("-" * 40)
     
-    print("\n⚠ 注意: 完整的模型训练需要FER-2013数据集")
-    print("数据集下载地址: https://www.kaggle.com/c/challenges-in-representation-learning-facial-expression-recognition-challenge/data")
+    for i, emotion in enumerate(EMOTION_CONFIG['emotions'], 1):
+        emoji = EMOTION_CONFIG['emotion_emojis'].get(emotion, '😐')
+        cn = EMOTION_CONFIG['emotion_cn'].get(emotion, emotion)
+        print(f"  {i}. {emoji} {cn}")
     
-    print("\n请将数据集CSV文件放置在:")
-    print(f"  {BASE_DIR / 'data' / 'fer2013' / 'fer2013.csv'}")
+    print("  0. 取消")
     
-    print("\n训练配置:")
-    from config import TRAINING_CONFIG
-    print(f"  批次大小: {TRAINING_CONFIG['batch_size']}")
-    print(f"  最大轮数: {TRAINING_CONFIG['epochs']}")
-    print(f"  学习率: {TRAINING_CONFIG['learning_rate']}")
-    print(f"  数据增强: {'启用' if TRAINING_CONFIG['data_augmentation'] else '禁用'}")
+    try:
+        choice = int(input("\n请选择 (0-6): ")) - 1
+        
+        if choice == -1:
+            return
+        
+        if 0 <= choice < len(EMOTION_CONFIG['emotions']):
+            emotion = list(EMOTION_CONFIG['emotions'])[choice]
+            
+            note = input("添加一句打卡心语（可选，直接回车跳过）: ")
+            
+            emoji = EMOTION_CONFIG['emotion_emojis'].get(emotion, '😐')
+            cn = EMOTION_CONFIG['emotion_cn'].get(emotion, emotion)
+            
+            print(f"\n✨ 打卡成功！")
+            print(f"   心情: {emoji} {cn}")
+            if note:
+                print(f"   心语: {note}")
+            
+            if components.get('mood_companion'):
+                from config import QUOTES_CONFIG
+                import random
+                quotes = QUOTES_CONFIG['by_emotion'].get(emotion, QUOTES_CONFIG['general'])
+                if quotes:
+                    print(f"\n💝 今日暖心语录:")
+                    print(f"   {random.choice(quotes)}")
+        else:
+            print("无效选择")
+            
+    except ValueError:
+        print("请输入有效数字")
+
+
+def _demo_multimodal(components):
+    print("\n--- 多模态融合演示 ---\n")
     
-    print("\n训练完成后，模型将保存到:")
-    print(f"  {EMOTION_CONFIG['model_path']}")
+    if not components.get('multimodal'):
+        print("多模态融合模块不可用")
+        return
+    
+    print("多模态融合功能说明:")
+    print("-" * 40)
+    print("  结合摄像头表情识别和用户输入文本，")
+    print("  更准确地理解用户的情绪状态。")
+    
+    text = input("\n请输入一段表达你心情的文字: ")
+    
+    if text:
+        sentiment = components['multimodal'].record_text(text)
+        
+        if sentiment:
+            print(f"\n文本情感分析结果:")
+            print(f"  情感: {sentiment['emotion_cn']}")
+            print(f"  置信度: {sentiment['confidence']:.1f}%")
+            
+            fused = components['multimodal'].fuse_emotions(text_input=text)
+            
+            print(f"\n多模态融合结果:")
+            print(f"  综合情绪: {fused['emotion_emoji']} {fused['emotion_cn']}")
+            print(f"  综合置信度: {fused['confidence']:.1f}%")
+
+
+def _demo_quotes(components):
+    print("\n--- 暖心语录获取 ---\n")
+    
+    from config import EMOTION_CONFIG, QUOTES_CONFIG
+    import random
+    
+    print("请选择情绪，获取对应暖心语录:")
+    print("-" * 40)
+    
+    for i, emotion in enumerate(EMOTION_CONFIG['emotions'], 1):
+        emoji = EMOTION_CONFIG['emotion_emojis'].get(emotion, '😐')
+        cn = EMOTION_CONFIG['emotion_cn'].get(emotion, emotion)
+        print(f"  {i}. {emoji} {cn}")
+    
+    print("  0. 随机获取")
+    print("  q. 返回")
+    
+    choice = input("\n请选择: ")
+    
+    if choice.lower() == 'q':
+        return
+    
+    try:
+        if choice == '0':
+            emotion = random.choice(list(EMOTION_CONFIG['emotions']))
+        else:
+            idx = int(choice) - 1
+            emotion = list(EMOTION_CONFIG['emotions'])[idx]
+        
+        emoji = EMOTION_CONFIG['emotion_emojis'].get(emotion, '😐')
+        cn = EMOTION_CONFIG['emotion_cn'].get(emotion, emotion)
+        
+        quotes = QUOTES_CONFIG['by_emotion'].get(emotion, QUOTES_CONFIG['general'])
+        
+        print(f"\n{emoji} 为 {cn} 准备的暖心语录:")
+        print("-" * 50)
+        
+        for i, quote in enumerate(random.sample(quotes, min(3, len(quotes))), 1):
+            print(f"\n  {i}. {quote}")
+            
+    except (ValueError, IndexError):
+        print("无效选择")
 
 
 def main():
     print("\n" + "="*60)
-    print("    实时微表情情绪反馈系统")
-    print("    Real-time Micro-expression Emotion Feedback System")
+    print(f"  {APP_CONFIG['name']}")
+    print(f"  {APP_CONFIG['description']}")
     print("="*60)
-    print("\n版本: 1.0.0")
-    print(f"工作目录: {BASE_DIR}")
-    print(f"Python版本: {sys.version}")
-    print("="*60 + "\n")
     
     components = initialize_components()
     
     if len(sys.argv) > 1:
-        if sys.argv[1] == '--gui':
-            run_gui_application(components)
-        elif sys.argv[1] == '--cli':
+        if sys.argv[1] == '--cli':
             run_cli_demo(components)
+        elif sys.argv[1] == '--gui':
+            run_gui_mode(components)
         elif sys.argv[1] == '--help':
-            print("用法: python main.py [选项]")
+            print("\n用法: python main.py [选项]")
             print("\n选项:")
             print("  --gui      启动图形界面模式（默认）")
             print("  --cli      启动命令行演示模式")
@@ -457,15 +411,13 @@ def main():
             print(f"未知选项: {sys.argv[1]}")
             print("使用 --help 查看帮助信息")
     else:
-        if '--no-gui' in sys.argv:
+        try:
+            import PyQt5
+            run_gui_mode(components)
+        except ImportError:
+            print("\n⚠ PyQt5未安装，将使用命令行模式")
+            print("  如需图形界面，请安装: pip install PyQt5\n")
             run_cli_demo(components)
-        else:
-            try:
-                from PyQt5.QtWidgets import QApplication
-                run_gui_application(components)
-            except ImportError:
-                print("警告: 未安装PyQt5，将使用命令行模式")
-                run_cli_demo(components)
 
 
 if __name__ == '__main__':
