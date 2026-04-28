@@ -7,11 +7,13 @@ from .repositories import (
     EmotionRepository, DiaryRepository, 
     CheckinRepository, UserRepository
 )
+from .voice_database import VoiceEmotionDatabase
 
 __all__ = [
     'DatabaseManager', 'get_db', 'with_db',
     'EmotionRecord', 'EmotionSnapshot', 'User',
     'MoodDiary', 'MoodCheckin', 'CheckinStreak',
     'EmotionRepository', 'DiaryRepository',
-    'CheckinRepository', 'UserRepository'
+    'CheckinRepository', 'UserRepository',
+    'VoiceEmotionDatabase'
 ]
