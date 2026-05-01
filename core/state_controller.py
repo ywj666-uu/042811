@@ -34,6 +34,8 @@ class SystemMode(Enum):
     CHEERING = "cheering"
     FOCUS_ASSIST = "focus_assist"
     REST_REMINDER = "rest_reminder"
+    CITY_ROAMING = "city_roaming"
+    ENVIRONMENT_AWARE = "environment_aware"
 
 
 @dataclass
@@ -129,12 +131,61 @@ class StateController:
             'tired_frames': 10
         })
         
+        self.city_roaming_threshold = self.config.get('city_roaming_threshold', {
+            'consecutive_sad_frames': 8,
+            'min_confidence': 40.0,
+            'duration_minutes': 5
+        })
+        
+        self.environment_empathy_config = self.config.get('environment_empathy', {
+            'enabled': True,
+            'default_location': 'jingyue',
+            'weather_update_interval': 300,
+            'apply_threshold_adjustment': True
+        })
+        
         self.focus_duration = 0
         self.last_rest_reminder: Optional[datetime] = None
+        self.last_roaming_recommendation: Optional[datetime] = None
+        self.last_weather_update: Optional[datetime] = None
+        
+        self.current_weather: Optional[Dict] = None
+        self.environment_empathy_system = None
+        self.city_roaming_mode = None
+        self.roaming_database = None
+        
+        self._init_environment_systems()
         
         self.emotions = EMOTION_CONFIG['emotions']
         self.emotion_cn = EMOTION_CONFIG['emotion_cn']
         self.emotion_emojis = EMOTION_CONFIG['emotion_emojis']
+    
+    def _init_environment_systems(self):
+        if self.environment_empathy_config.get('enabled', True):
+            try:
+                from services.environment_empathy import EnvironmentEmpathySystem
+                self.environment_empathy_system = EnvironmentEmpathySystem(
+                    config=self.environment_empathy_config
+                )
+                self.current_weather = self.environment_empathy_system.get_weather_info()
+                self.last_weather_update = datetime.now()
+                print(f"✓ 环境共情系统初始化成功")
+            except ImportError as e:
+                print(f"⚠ 环境共情系统导入失败: {e}")
+        
+        try:
+            from services.city_roaming import CityRoamingMode
+            self.city_roaming_mode = CityRoamingMode(config=self.config.get('city_roaming'))
+            print(f"✓ 城市漫游模式初始化成功")
+        except ImportError as e:
+            print(f"⚠ 城市漫游模式导入失败: {e}")
+        
+        try:
+            from models.voice_database import CityRoamingDatabase
+            self.roaming_database = CityRoamingDatabase()
+            print(f"✓ 城市漫游数据库初始化成功")
+        except ImportError as e:
+            print(f"⚠ 城市漫游数据库导入失败: {e}")
     
     def add_state_listener(self, callback: Callable[[EmotionState, Dict], None]):
         self.state_listeners.append(callback)
@@ -395,6 +446,24 @@ class StateController:
             transition_reason = "休息提醒已发送，返回正常模式"
             self.last_rest_reminder = datetime.now()
         
+        elif self.current_system_mode == SystemMode.CITY_ROAMING:
+            if self._should_exit_city_roaming_mode(frame):
+                new_mode = SystemMode.NORMAL
+                transition_reason = "城市漫游推荐已展示，返回正常模式"
+                transition_metadata = {
+                    'roaming_duration': self._get_mode_duration()
+                }
+        
+        if new_mode == current_mode and self.current_system_mode == SystemMode.NORMAL:
+            if self._should_enter_city_roaming_mode(frame):
+                new_mode = SystemMode.CITY_ROAMING
+                transition_reason = "检测到持续低落情绪，触发城市漫游模式"
+                transition_metadata = {
+                    'consecutive_sad': self.consecutive_frames['sad'],
+                    'current_emotion': frame.emotion,
+                    'current_weather': self.current_weather
+                }
+        
         if new_mode != current_mode:
             transition = StateTransition(
                 from_state=self.current_emotion_state,
@@ -567,7 +636,9 @@ class StateController:
             SystemMode.CALMING: '安抚模式',
             SystemMode.CHEERING: '鼓励模式',
             SystemMode.FOCUS_ASSIST: '专注辅助模式',
-            SystemMode.REST_REMINDER: '休息提醒模式'
+            SystemMode.REST_REMINDER: '休息提醒模式',
+            SystemMode.CITY_ROAMING: '城市漫游模式',
+            SystemMode.ENVIRONMENT_AWARE: '环境感知模式'
         }
         return mode_map.get(mode, mode.value)
     
@@ -636,6 +707,32 @@ class StateController:
                     '柔和的脉冲光效',
                     '记录休息时间'
                 ]
+            },
+            SystemMode.CITY_ROAMING: {
+                'ui_theme': 'adventure',
+                'hide_controls': False,
+                'notification_level': 'high',
+                'ambient_light': 'colorful_vibrant',
+                'description': '城市漫游模式：推荐长春本地打卡地，进行线下情绪疏导',
+                'features': [
+                    '根据情绪和天气推荐打卡地',
+                    '展示地点详情和导航信息',
+                    '记录出行和心情变化',
+                    '城市发展背景关联'
+                ]
+            },
+            SystemMode.ENVIRONMENT_AWARE: {
+                'ui_theme': 'dynamic',
+                'hide_controls': False,
+                'notification_level': 'adaptive',
+                'ambient_light': 'weather_matching',
+                'description': '环境感知模式：根据实时天气动态调整情绪识别阈值',
+                'features': [
+                    '实时天气监测',
+                    '动态情绪阈值调整',
+                    '天气影响情绪分析',
+                    '季节适配推荐'
+                ]
             }
         }
         
@@ -674,3 +771,189 @@ class StateController:
         self.current_session_start = datetime.now()
         self.focus_duration = 0
         self.last_rest_reminder = None
+        self.last_roaming_recommendation = None
+        self.last_weather_update = None
+        self.current_weather = None
+    
+    def _should_enter_city_roaming_mode(self, frame: EmotionFrame) -> bool:
+        if self.city_roaming_mode is None:
+            return False
+        
+        if self.last_roaming_recommendation:
+            elapsed = (datetime.now() - self.last_roaming_recommendation).total_seconds()
+            if elapsed < 3600:
+                return False
+        
+        threshold = self.city_roaming_threshold
+        consecutive_sad = self.consecutive_frames.get('sad', 0)
+        consecutive_angry = self.consecutive_frames.get('angry', 0)
+        current_emotion = frame.emotion
+        confidence = frame.confidence
+        
+        if current_emotion in ['sad', 'angry', 'fear'] and confidence >= threshold['min_confidence']:
+            if consecutive_sad >= threshold['consecutive_sad_frames']:
+                return True
+            
+            if consecutive_angry >= threshold['consecutive_sad_frames']:
+                return True
+        
+        return False
+    
+    def _should_exit_city_roaming_mode(self, frame: EmotionFrame) -> bool:
+        elapsed = self._get_mode_duration()
+        if elapsed > 60:
+            return True
+        
+        if frame.emotion in ['happy', 'neutral'] and frame.confidence > 50:
+            return True
+        
+        return False
+    
+    def trigger_city_roaming(self, 
+                               current_emotion: str,
+                               confidence: float = 50.0,
+                               user_id: int = 0) -> Optional[Dict]:
+        
+        if self.city_roaming_mode is None:
+            return None
+        
+        weather_condition = None
+        if self.current_weather and self.current_weather.get('weather'):
+            weather_condition = self.current_weather.get('weather')
+        
+        recommendations = self.city_roaming_mode.get_recommendations(
+            current_emotion=current_emotion,
+            weather_condition=weather_condition
+        )
+        
+        self.last_roaming_recommendation = datetime.now()
+        
+        if self.roaming_database:
+            try:
+                self.roaming_database.insert_roaming_recommendation(
+                    user_id=user_id,
+                    trigger_emotion=current_emotion,
+                    trigger_confidence=confidence,
+                    trigger_reason=recommendations.get('trigger_reason', ''),
+                    recommendations=recommendations,
+                    weather_context=self.current_weather,
+                    emotion_context={'emotion': current_emotion, 'confidence': confidence}
+                )
+            except Exception as e:
+                print(f"保存城市漫游推荐记录失败: {e}")
+        
+        return recommendations
+    
+    def update_weather(self, force: bool = False) -> Optional[Dict]:
+        if self.environment_empathy_system is None:
+            return self.current_weather
+        
+        interval = self.environment_empathy_config.get('weather_update_interval', 300)
+        
+        if not force and self.last_weather_update:
+            elapsed = (datetime.now() - self.last_weather_update).total_seconds()
+            if elapsed < interval:
+                return self.current_weather
+        
+        self.current_weather = self.environment_empathy_system.get_weather_info()
+        self.last_weather_update = datetime.now()
+        
+        if self.roaming_database and self.current_weather and self.current_weather.get('weather'):
+            try:
+                weather = self.current_weather.get('weather', {})
+                location = self.current_weather.get('location_cn', '净月区')
+                
+                self.roaming_database.insert_weather_record(
+                    location='jingyue',
+                    location_cn=location,
+                    weather_data=weather
+                )
+            except Exception as e:
+                print(f"保存天气记录失败: {e}")
+        
+        return self.current_weather
+    
+    def apply_environmental_adjustment(self, emotion_result: Dict) -> Dict:
+        if self.environment_empathy_system is None:
+            return emotion_result
+        
+        if not self.environment_empathy_config.get('apply_threshold_adjustment', True):
+            return emotion_result
+        
+        self.update_weather()
+        
+        return self.environment_empathy_system.apply_environmental_adjustment(emotion_result)
+    
+    def get_environmental_context(self) -> Dict:
+        self.update_weather()
+        
+        context = {
+            'weather': self.current_weather,
+            'last_update': self.last_weather_update.isoformat() if self.last_weather_update else None,
+            'is_enabled': self.environment_empathy_system is not None
+        }
+        
+        if self.environment_empathy_system:
+            env_context = self.environment_empathy_system.get_environmental_context()
+            context.update(env_context)
+        
+        return context
+    
+    def record_spot_visit(self,
+                           spot_id: str,
+                           spot_name: str,
+                           spot_name_cn: str,
+                           mood_before: Optional[str] = None,
+                           mood_after: Optional[str] = None,
+                           rating: Optional[int] = None,
+                           notes: Optional[str] = None,
+                           user_id: int = 0) -> Optional[int]:
+        
+        if self.roaming_database is None:
+            return None
+        
+        try:
+            return self.roaming_database.insert_spot_visit(
+                user_id=user_id,
+                spot_id=spot_id,
+                spot_name=spot_name,
+                spot_name_cn=spot_name_cn,
+                mood_before=mood_before,
+                mood_after=mood_after,
+                rating=rating,
+                notes=notes
+            )
+        except Exception as e:
+            print(f"记录地点访问失败: {e}")
+            return None
+    
+    def get_roaming_statistics(self, user_id: int = 0) -> Dict:
+        stats = {
+            'total_recommendations': 0,
+            'total_visits': 0,
+            'popular_spots': [],
+            'weather_stats': {}
+        }
+        
+        if self.roaming_database is None:
+            return stats
+        
+        try:
+            from datetime import date, timedelta
+            
+            recommendations = self.roaming_database.get_recent_roaming_recommendations(user_id, limit=20)
+            stats['total_recommendations'] = len(recommendations)
+            
+            visit_stats = self.roaming_database.get_spot_visit_stats(user_id)
+            stats['total_visits'] = visit_stats.get('total_visits', 0)
+            stats['popular_spots'] = visit_stats.get('spot_stats', [])
+            
+            today = date.today()
+            start_date = today - timedelta(days=30)
+            weather_stats = self.roaming_database.get_weather_stats('jingyue', start_date, today)
+            stats['weather_stats'] = weather_stats
+            
+        except Exception as e:
+            print(f"获取漫游统计失败: {e}")
+        
+        return stats

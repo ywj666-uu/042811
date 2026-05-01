@@ -1,10 +1,11 @@
 import sqlite3
 import json
 import os
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from pathlib import Path
 from contextlib import contextmanager
 from collections import defaultdict
+from typing import Dict, List, Optional, Any
 
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -417,4 +418,411 @@ class VoiceEmotionDatabase:
         return result
 
 
-from datetime import timedelta
+
+class CityRoamingDatabase(VoiceEmotionDatabase):
+    def __init__(self, db_path=None):
+        super().__init__(db_path)
+        self._init_roaming_tables()
+    
+    def _init_roaming_tables(self):
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS city_roaming_recommendations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER DEFAULT 0,
+                    session_id TEXT,
+                    trigger_emotion TEXT NOT NULL,
+                    trigger_confidence REAL,
+                    trigger_reason TEXT,
+                    recommendations_json TEXT NOT NULL,
+                    weather_context_json TEXT,
+                    emotion_context_json TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    date TEXT,
+                    hour INTEGER,
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            ''')
+            
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS recommendation_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER DEFAULT 0,
+                    recommendation_id INTEGER,
+                    spot_id TEXT NOT NULL,
+                    feedback_type TEXT,
+                    feedback_text TEXT,
+                    rating INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id),
+                    FOREIGN KEY (recommendation_id) REFERENCES city_roaming_recommendations(id)
+                )
+            ''')
+            
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS weather_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    location TEXT NOT NULL,
+                    location_cn TEXT,
+                    temperature REAL,
+                    humidity REAL,
+                    weather_type TEXT,
+                    light_level TEXT,
+                    wind_speed REAL,
+                    visibility REAL,
+                    feels_like REAL,
+                    uv_index INTEGER,
+                    mood_influence TEXT,
+                    is_comfortable INTEGER DEFAULT 0,
+                    recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    date TEXT,
+                    hour INTEGER
+                )
+            ''')
+            
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS spot_visits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER DEFAULT 0,
+                    spot_id TEXT NOT NULL,
+                    spot_name TEXT,
+                    spot_name_cn TEXT,
+                    visit_date TEXT,
+                    visit_time TEXT,
+                    mood_before TEXT,
+                    mood_after TEXT,
+                    rating INTEGER,
+                    notes TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            ''')
+            
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_roaming_date ON city_roaming_recommendations(date)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_roaming_user ON city_roaming_recommendations(user_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_weather_date ON weather_records(date)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_weather_location ON weather_records(location)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_visits_user ON spot_visits(user_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_visits_spot ON spot_visits(spot_id)')
+            
+            conn.commit()
+    
+    def insert_roaming_recommendation(self,
+                                        user_id: int,
+                                        trigger_emotion: str,
+                                        trigger_confidence: float,
+                                        trigger_reason: str,
+                                        recommendations: Dict,
+                                        weather_context: Optional[Dict] = None,
+                                        emotion_context: Optional[Dict] = None,
+                                        session_id: Optional[str] = None) -> int:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            now = datetime.now()
+            
+            cursor.execute('''
+                INSERT INTO city_roaming_recommendations (
+                    user_id, session_id, trigger_emotion, trigger_confidence,
+                    trigger_reason, recommendations_json, weather_context_json,
+                    emotion_context_json, created_at, date, hour
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                user_id,
+                session_id,
+                trigger_emotion,
+                trigger_confidence,
+                trigger_reason,
+                json.dumps(recommendations),
+                json.dumps(weather_context) if weather_context else None,
+                json.dumps(emotion_context) if emotion_context else None,
+                now.isoformat(),
+                now.strftime('%Y-%m-%d'),
+                now.hour
+            ))
+            
+            record_id = cursor.lastrowid
+            conn.commit()
+            
+            return record_id
+    
+    def insert_weather_record(self,
+                               location: str,
+                               location_cn: str,
+                               weather_data: Dict) -> int:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            now = datetime.now()
+            
+            cursor.execute('''
+                INSERT INTO weather_records (
+                    location, location_cn, temperature, humidity, weather_type,
+                    light_level, wind_speed, visibility, feels_like, uv_index,
+                    mood_influence, is_comfortable, recorded_at, date, hour
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                location,
+                location_cn,
+                weather_data.get('temperature'),
+                weather_data.get('humidity'),
+                weather_data.get('weather_type'),
+                weather_data.get('light_level'),
+                weather_data.get('wind_speed'),
+                weather_data.get('visibility'),
+                weather_data.get('feels_like'),
+                weather_data.get('uv_index'),
+                weather_data.get('mood_influence'),
+                1 if weather_data.get('is_comfortable') else 0,
+                now.isoformat(),
+                now.strftime('%Y-%m-%d'),
+                now.hour
+            ))
+            
+            record_id = cursor.lastrowid
+            conn.commit()
+            
+            return record_id
+    
+    def insert_recommendation_feedback(self,
+                                         user_id: int,
+                                         recommendation_id: int,
+                                         spot_id: str,
+                                         feedback_type: str,
+                                         feedback_text: Optional[str] = None,
+                                         rating: Optional[int] = None) -> int:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                INSERT INTO recommendation_feedback (
+                    user_id, recommendation_id, spot_id, feedback_type,
+                    feedback_text, rating, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                user_id,
+                recommendation_id,
+                spot_id,
+                feedback_type,
+                feedback_text,
+                rating,
+                datetime.now().isoformat()
+            ))
+            
+            feedback_id = cursor.lastrowid
+            conn.commit()
+            
+            return feedback_id
+    
+    def insert_spot_visit(self,
+                           user_id: int,
+                           spot_id: str,
+                           spot_name: str,
+                           spot_name_cn: str,
+                           mood_before: Optional[str] = None,
+                           mood_after: Optional[str] = None,
+                           rating: Optional[int] = None,
+                           notes: Optional[str] = None) -> int:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            now = datetime.now()
+            
+            cursor.execute('''
+                INSERT INTO spot_visits (
+                    user_id, spot_id, spot_name, spot_name_cn,
+                    visit_date, visit_time, mood_before, mood_after,
+                    rating, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                user_id,
+                spot_id,
+                spot_name,
+                spot_name_cn,
+                now.strftime('%Y-%m-%d'),
+                now.strftime('%H:%M:%S'),
+                mood_before,
+                mood_after,
+                rating,
+                notes,
+                now.isoformat()
+            ))
+            
+            visit_id = cursor.lastrowid
+            conn.commit()
+            
+            return visit_id
+    
+    def get_roaming_recommendations_by_date(self,
+                                              user_id: int,
+                                              target_date: date) -> List[Dict]:
+        
+        if isinstance(target_date, date):
+            date_str = target_date.strftime('%Y-%m-%d')
+        else:
+            date_str = str(target_date)
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT * FROM city_roaming_recommendations 
+                WHERE user_id = ? AND date = ?
+                ORDER BY created_at
+            ''', (user_id, date_str))
+            
+            rows = cursor.fetchall()
+            
+            return [self._roaming_row_to_dict(row) for row in rows]
+    
+    def get_recent_roaming_recommendations(self,
+                                             user_id: int,
+                                             limit: int = 10) -> List[Dict]:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT * FROM city_roaming_recommendations 
+                WHERE user_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+            ''', (user_id, limit))
+            
+            rows = cursor.fetchall()
+            
+            return [self._roaming_row_to_dict(row) for row in rows]
+    
+    def get_weather_stats(self,
+                            location: str,
+                            start_date: date,
+                            end_date: date) -> Dict:
+        
+        start_str = start_date.strftime('%Y-%m-%d')
+        end_str = end_date.strftime('%Y-%m-%d')
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            cursor.execute('''
+                SELECT 
+                    COUNT(*) as total_records,
+                    AVG(temperature) as avg_temp,
+                    MIN(temperature) as min_temp,
+                    MAX(temperature) as max_temp,
+                    AVG(humidity) as avg_humidity,
+                    weather_type,
+                    COUNT(*) as type_count
+                FROM weather_records 
+                WHERE location = ? AND date >= ? AND date <= ?
+                GROUP BY weather_type
+                ORDER BY type_count DESC
+            ''', (location, start_str, end_str))
+            
+            rows = cursor.fetchall()
+            
+            if not rows:
+                return {'total_records': 0}
+            
+            weather_distribution = {}
+            for row in rows:
+                weather_distribution[row['weather_type']] = row['type_count']
+            
+            first_row = rows[0]
+            
+            return {
+                'total_records': first_row['total_records'],
+                'avg_temperature': round(first_row['avg_temp'], 1) if first_row['avg_temp'] else None,
+                'min_temperature': first_row['min_temp'],
+                'max_temperature': first_row['max_temp'],
+                'avg_humidity': round(first_row['avg_humidity'], 1) if first_row['avg_humidity'] else None,
+                'weather_distribution': weather_distribution
+            }
+    
+    def get_spot_visit_stats(self,
+                               user_id: int,
+                               spot_id: Optional[str] = None) -> Dict:
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            if spot_id:
+                cursor.execute('''
+                    SELECT 
+                        COUNT(*) as total_visits,
+                        AVG(rating) as avg_rating,
+                        mood_after,
+                        COUNT(*) as mood_count
+                    FROM spot_visits 
+                    WHERE user_id = ? AND spot_id = ?
+                    GROUP BY mood_after
+                    ORDER BY mood_count DESC
+                ''', (user_id, spot_id))
+            else:
+                cursor.execute('''
+                    SELECT 
+                        COUNT(*) as total_visits,
+                        AVG(rating) as avg_rating,
+                        spot_id,
+                        spot_name_cn,
+                        COUNT(*) as visit_count
+                    FROM spot_visits 
+                    WHERE user_id = ?
+                    GROUP BY spot_id, spot_name_cn
+                    ORDER BY visit_count DESC
+                ''', (user_id,))
+            
+            rows = cursor.fetchall()
+            
+            if not rows:
+                return {'total_visits': 0}
+            
+            first_row = rows[0]
+            
+            if spot_id:
+                mood_distribution = {}
+                for row in rows:
+                    if row['mood_after']:
+                        mood_distribution[row['mood_after']] = row['mood_count']
+                
+                return {
+                    'total_visits': first_row['total_visits'],
+                    'avg_rating': round(first_row['avg_rating'], 1) if first_row['avg_rating'] else None,
+                    'mood_distribution': mood_distribution
+                }
+            else:
+                spot_stats = []
+                for row in rows:
+                    spot_stats.append({
+                        'spot_id': row['spot_id'],
+                        'spot_name_cn': row['spot_name_cn'],
+                        'visit_count': row['visit_count']
+                    })
+                
+                return {
+                    'total_visits': first_row['total_visits'],
+                    'avg_rating': round(first_row['avg_rating'], 1) if first_row['avg_rating'] else None,
+                    'spot_stats': spot_stats
+                }
+    
+    def _roaming_row_to_dict(self, row) -> Dict:
+        if row is None:
+            return None
+        
+        result = dict(row)
+        
+        json_fields = ['recommendations_json', 'weather_context_json', 'emotion_context_json']
+        for field in json_fields:
+            if field in result and result[field]:
+                try:
+                    result[field.replace('_json', '')] = json.loads(result[field])
+                except:
+                    pass
+        
+        return result
